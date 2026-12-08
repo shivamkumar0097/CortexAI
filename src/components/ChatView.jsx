@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import {
   ArrowDown, ArrowUp, Check, ChevronDown, Eye, File as FileIcon, FileText,
   Globe2, Image as ImageIcon, Loader2, Menu, Mic, Moon, Paperclip, Plus, Settings,
-  Square, Trash2, UploadCloud, WifiOff, X,
+  Square, Trash2, UploadCloud, X,
 } from 'lucide-react'
 import Message from './Message.jsx'
 import { MODELS, imageAttachmentsLeft, recordImageAttachments } from '../lib/storage.js'
@@ -331,12 +331,6 @@ function Composer({ value, onChange, onSend, onStop, streaming, online, think, o
           </div>
         </div>,
         document.body,
-      )}
-      {!online && (
-        <p className="composer-offline flex items-center gap-1.5 px-4 pb-1 text-[11px] text-amber-200/80">
-          <WifiOff size={12} strokeWidth={1.8} className="shrink-0" />
-          Offline — your draft stays here until you reconnect.
-        </p>
       )}
       <textarea
         ref={textareaRef}

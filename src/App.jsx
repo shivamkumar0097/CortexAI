@@ -34,12 +34,10 @@ export default function App() {
   const [cloudLoading, setCloudLoading] = useState(false)
   const [cloudReady, setCloudReady] = useState(false)
   const [online, setOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true)
-  const [justOnline, setJustOnline] = useState(false)
   const abortRef = useRef(null)
   const titleRequestedRef = useRef(new Set())
   const memoryRequestedRef = useRef(new Set())
   const mainRef = useRef(null)
-  const onlineTimerRef = useRef(null)
   const historyReadyRef = useRef(false)
   const navRef = useRef({ view, activeId, settingsOpen, authOpen, sidebarOpen })
   navRef.current = { view, activeId, settingsOpen, authOpen, sidebarOpen }
@@ -94,21 +92,14 @@ export default function App() {
   useEffect(() => {
     const handleOnline = () => {
       setOnline(true)
-      setJustOnline(true)
       if (user && cloudReady) saveCloud(user.uid, conversations, settings).catch(() => {})
-      clearTimeout(onlineTimerRef.current)
-      onlineTimerRef.current = setTimeout(() => setJustOnline(false), 2500)
     }
-    const handleOffline = () => {
-      setOnline(false)
-      setJustOnline(false)
-    }
+    const handleOffline = () => setOnline(false)
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
     return () => {
       window.removeEventListener('online', handleOnline)
       window.removeEventListener('offline', handleOffline)
-      clearTimeout(onlineTimerRef.current)
     }
   }, [user, cloudReady, conversations, settings])
 
@@ -622,17 +613,6 @@ export default function App() {
 
   return (
     <div className="app-surface flex h-full w-full bg-[#08080a] text-white/90">
-      {(!online || justOnline) && (
-        <div
-          className={`status-banner pointer-events-none fixed left-1/2 top-2 z-[60] -translate-x-1/2 rounded-full px-3 py-1.5 text-[12px] shadow-lg ring-1 ${
-            online
-              ? 'status-online text-emerald-200 ring-emerald-400/25'
-              : 'status-offline text-amber-200 ring-amber-400/25'
-          }`}
-        >
-          {online ? 'Back online — synced' : 'Offline — you can browse chats, sending paused'}
-        </div>
-      )}
       <Sidebar
         conversations={conversations}
         activeId={activeId}
