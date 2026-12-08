@@ -24,9 +24,10 @@ function Shell({ title, subtitle, onBack, children }) {
 
 function Empty({ icon: Icon, text }) {
   return (
-    <div className="glass flex flex-col items-center rounded-2xl px-4 py-12 text-center">
-      <Icon size={24} strokeWidth={1.5} className="mb-3 text-white/30" />
-      <p className="max-w-sm text-[13px] text-white/40">{text}</p>
+    <div className="panel-empty">
+      <Icon size={22} strokeWidth={1.5} className="panel-empty-icon" />
+      <p className="panel-empty-title">Empty</p>
+      <p className="panel-empty-text">{text}</p>
     </div>
   )
 }
@@ -172,6 +173,8 @@ export function PluginsPanel({ settings, onToggleFeature, onBack }) {
     { key: 'voice', label: 'Voice input', desc: 'Shows a mic button in the composer' },
     { key: 'files', label: 'File attachments', desc: '+ button to attach text files and images' },
     { key: 'suggestions', label: 'Web search suggestions', desc: 'Starter prompts on the welcome screen' },
+    { key: 'webSearch', label: 'Live web search', desc: 'Uses web results with citations for current questions (needs a search API key)' },
+    { key: 'memory', label: 'Memory', desc: 'Remembers stable facts you share and uses them in later chats' },
   ]
 
   return (
@@ -192,7 +195,7 @@ export function PluginsPanel({ settings, onToggleFeature, onBack }) {
                 className={`relative h-6 w-11 shrink-0 rounded-full p-0 transition-colors ${enabled ? 'bg-cyan-500' : 'bg-white/15'}`}
                 aria-label={`Toggle ${item.label}`}
               >
-                <span className={`absolute left-0 top-0.5 h-5 w-5 rounded-full bg-white transition-transform ${enabled ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
+                <span className={`toggle-knob absolute left-0 top-0.5 h-5 w-5 rounded-full bg-white transition-transform ${enabled ? 'translate-x-[22px]' : 'translate-x-0.5'}`} />
               </button>
             </div>
           )

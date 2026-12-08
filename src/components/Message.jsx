@@ -1,17 +1,187 @@
-import { Component, useEffect, useRef, useState } from 'react'
+import { Component, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import {
-  Bookmark, Check, Copy, FileText, MoreHorizontal, RotateCw,
-  Share2, ThumbsDown, ThumbsUp, Trash2, Volume2, X,
+  ArrowUpRight, Bookmark, Check, ChevronDown, Copy, FileText, MoreHorizontal,
+  RotateCw, Share2, ThumbsDown, ThumbsUp, Trash2, Volume2, X,
 } from 'lucide-react'
 import { showToast } from '../lib/toast.js'
 
 const ICON_BTN = 'icon-btn grid h-7 w-7 place-items-center rounded-lg text-white/35 hover:bg-white/[0.07] hover:text-white/90'
 const HINGLISH = /\b(mujhe|tujhe|aap|unse|unka|unki|banaya|chahiye|dijiye|sakte|karte|raha|gaya|hain|hoon|nahi|toh|bhi|pe|yaar|kya|kaise|kyun|jab|tab|agar|bas|aur|sirf|abhi|aaj|kal|hum|tum|woh|yeh|mein)\b/i
+
+const HL_RULES = {
+  js: [
+    ['comment', /\/\/[^\n]*|\/\*[\s\S]*?\*\//],
+    ['string', /`(?:\\.|[^`\\])*`|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/],
+    ['keyword', /\b(?:const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|class|extends|new|import|export|from|default|async|await|try|catch|finally|throw|typeof|instanceof|this|super|null|undefined|true|false|static|get|set|yield|in|of|delete|void)\b/],
+    ['number', /\b0x[\da-fA-F]+\b|\b\d+(?:\.\d+)?\b/],
+    ['fn', /\b[A-Za-z_$][\w$]*(?=\s*\()/],
+  ],
+  py: [
+    ['comment', /#[^\n]*/],
+    ['string', /"""[\s\S]*?"""|(?:f|r|b)?'(?:\\.|[^'\\])*'|(?:f|r|b)?"(?:\\.|[^"\\])*"/],
+    ['keyword', /\b(?:def|class|return|if|elif|else|for|while|in|not|and|or|import|from|as|with|try|except|finally|raise|yield|lambda|pass|break|continue|global|nonlocal|assert|del|is|None|True|False|self)\b/],
+    ['number', /\b\d+(?:\.\d+)?\b/],
+    ['fn', /\b[A-Za-z_]\w*(?=\s*\()/],
+  ],
+  bash: [
+    ['comment', /#[^\n]*/],
+    ['string', /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/],
+    ['keyword', /\b(?:cd|ls|mkdir|rm|cp|mv|echo|cat|grep|sudo|npm|npx|git|node|python|pip|curl|export|source|if|then|fi|for|do|done)\b/],
+    ['number', /\b\d+\b/],
+  ],
+  css: [
+    ['comment', /\/\*[\s\S]*?\*\//],
+    ['string', /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/],
+    ['attr', /-?[a-zA-Z]+(?=\s*:)/],
+    ['number', /#[\da-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|rem|em|%|vh|vw|s|ms)?\b/],
+    ['keyword', /\b(?:@media|@keyframes|@import|@supports|from|to|important)\b/],
+  ],
+  html: [
+    ['comment', /<!--[\s\S]*?-->/],
+    ['string', /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/],
+    ['tag', /<\/?[A-Za-z][\w-]*/],
+    ['attr', /\b[A-Za-z-]+(?==)/],
+  ],
+  json: [
+    ['string', /"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"/],
+    ['keyword', /\b(?:true|false|null)\b/],
+    ['number', /-?\b\d+(?:\.\d+)?\b/],
+  ],
+  sql: [
+    ['comment', /--[^\n]*|\/\*[\s\S]*?\*\//],
+    ['string', /'(?:''|[^'])*'/],
+    ['keyword', /\b(?:SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|ON|GROUP|BY|ORDER|LIMIT|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|TABLE|DROP|ALTER|AND|OR|NOT|NULL|AS|COUNT|SUM|AVG|DISTINCT|HAVING)\b/],
+    ['number', /\b\d+\b/],
+  ],
+}
+HL_RULES.jsx = HL_RULES.js
+HL_RULES.ts = HL_RULES.js
+HL_RULES.tsx = HL_RULES.js
+HL_RULES.javascript = HL_RULES.js
+HL_RULES.typescript = HL_RULES.js
+HL_RULES.python = HL_RULES.py
+HL_RULES.sh = HL_RULES.bash
+HL_RULES.shell = HL_RULES.bash
+
+const tokenizeCode = (code, language) => {
+  const lang = String(language || '').toLowerCase()
+  const rules = HL_RULES[lang] || HL_RULES.js
+  const matcher = new RegExp(rules.map(([, pattern]) => `(${pattern.source})`).join('|'), lang === 'sql' ? 'gi' : 'g')
+  const tokens = []
+  let last = 0
+  let match
+  while ((match = matcher.exec(code)) !== null) {
+    if (!match[0]) { matcher.lastIndex += 1; continue }
+    if (match.index > last) tokens.push({ text: code.slice(last, match.index) })
+    const type = rules.find((_, index) => match[index + 1] !== undefined)?.[0]
+    tokens.push({ text: match[0], type })
+    last = match.index + match[0].length
+  }
+  if (last < code.length) tokens.push({ text: code.slice(last) })
+  return tokens
+}
+
+const nodeText = (node) => {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(nodeText).join('')
+  if (node?.props?.children !== undefined) return nodeText(node.props.children)
+  return ''
+}
+
+const getCodeInfo = (children) => {
+  const child = Array.isArray(children) ? children[0] : children
+  const props = child?.props || {}
+  const language = String(props.className || '').match(/language-([\w+#-]+)/)?.[1] || 'text'
+  return { language, text: nodeText(props.children ?? children).replace(/\n$/, '') }
+}
+
+function CodeBlock({ children }) {
+  const { language, text } = getCodeInfo(children)
+  const [copied, setCopied] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const tokens = useMemo(() => tokenizeCode(text, language), [text, language])
+  const lines = useMemo(() => {
+    const rows = []
+    let current = []
+    tokens.forEach((token) => {
+      const parts = token.text.split('\n')
+      parts.forEach((part, index) => {
+        if (index > 0) { rows.push(current); current = [] }
+        if (part) current.push({ text: part, type: token.type })
+      })
+    })
+    rows.push(current)
+    return rows
+  }, [tokens])
+  const long = text.split('\n').length > 16 || text.length > 900
+
+  useEffect(() => { setExpanded(false); setCopied(false) }, [text])
+
+  const copyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+      showToast('Code copied', 'success')
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      showToast('Copy failed', 'error')
+    }
+  }
+
+  return (
+    <div className="code-block">
+      <div className="code-head">
+        <span className="code-lang">{language === 'text' ? 'code' : language}</span>
+        <div className="ml-auto flex items-center gap-0.5">
+          {long && (
+            <button
+              type="button"
+              onClick={() => setExpanded((value) => !value)}
+              className="code-action"
+              aria-label={expanded ? 'Collapse code' : 'Expand code'}
+            >
+              <ChevronDown size={12} className={`transition-transform ${expanded ? 'rotate-180' : ''}`} />
+              {expanded ? 'Collapse' : 'Expand'}
+            </button>
+          )}
+          <button type="button" onClick={copyCode} className="code-action" aria-label="Copy code">
+            {copied ? <Check size={12} className="text-emerald-300" /> : <Copy size={12} />}
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+        </div>
+      </div>
+      <div className={`code-body ${long && !expanded ? 'code-collapsed' : ''}`}>
+        <pre><code>{lines.map((line, lineIndex) => (
+          <span className="code-line" key={lineIndex}>
+            <span className="code-line-no" aria-hidden="true">{lineIndex + 1}</span>
+            <span className="code-line-text">
+              {line.length
+                ? line.map((token, index) => (
+                  <span key={index} className={token.type ? `tok-${token.type}` : undefined}>{token.text}</span>
+                ))
+                : '\u00A0'}
+            </span>
+          </span>
+        ))}</code></pre>
+      </div>
+      {long && !expanded && (
+        <button type="button" onClick={() => setExpanded(true)} className="code-more">
+          Show all {text.split('\n').length} lines
+        </button>
+      )}
+    </div>
+  )
+}
+
+const MARKDOWN_COMPONENTS = {
+  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+  a: ({ children, node, ...props }) => <a {...props} target="_blank" rel="noreferrer noopener">{children}</a>,
+}
 
 class MarkdownBoundary extends Component {
   constructor(props) {
@@ -36,11 +206,12 @@ class MarkdownBoundary extends Component {
   }
 }
 
-export default function Message({ message, streaming, onToggleStar, onFeedback, onRegenerate, onDeleteMessage }) {
+export default function Message({ message, streaming, onToggleStar, onFeedback, onRegenerate, onDeleteMessage, onPrompt, suggestions = [], isLast = false }) {
   const [copied, setCopied] = useState(false)
   const [speaking, setSpeaking] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
   const [preview, setPreview] = useState(null)
+  const [previewDoc, setPreviewDoc] = useState(null)
   const moreBtnRef = useRef(null)
   const moreMenuRef = useRef(null)
   const isUser = message.role === 'user'
@@ -111,10 +282,11 @@ export default function Message({ message, streaming, onToggleStar, onFeedback, 
 
   if (isUser) {
     const images = (message.attachments || []).filter((item) => item.kind === 'image' && item.dataUrl)
-    const files = (message.attachments || []).filter((item) => item.kind !== 'image')
+    const docs = (message.attachments || []).filter((item) => item.kind === 'document')
+    const files = (message.attachments || []).filter((item) => item.kind === 'file')
     return (
       <>
-        <div className="message-in flex flex-col items-end gap-2">
+        <div className="message-in group flex flex-col items-end gap-2">
           {images.length > 0 && (
             <div className="flex flex-wrap justify-end gap-2">
               {images.map((attachment, index) => (
@@ -122,20 +294,41 @@ export default function Message({ message, streaming, onToggleStar, onFeedback, 
                   key={index}
                   type="button"
                   onClick={() => setPreview(attachment.dataUrl)}
-                  className="overflow-hidden rounded-2xl ring-1 ring-white/10"
-                  aria-label={`Open ${attachment.name}`}
-                >
-                  <img
-                    src={attachment.dataUrl}
-                    alt={attachment.name}
-                    className="max-h-[55vh] w-auto max-w-full object-contain"
-                  />
+                   className="block max-w-[min(78vw,320px)] shrink-0 overflow-hidden rounded-2xl ring-1 ring-white/10"
+                   aria-label={`Open ${attachment.name}`}
+                 >
+                   <img
+                     src={attachment.dataUrl}
+                     alt={attachment.name}
+                     className="block h-auto max-h-[42dvh] w-full max-w-[min(78vw,320px)] rounded-2xl object-contain sm:max-h-[50vh] sm:max-w-[380px]"
+                   />
                 </button>
               ))}
             </div>
           )}
-          {(message.content || files.length > 0) && (
+          {(message.content || files.length > 0 || docs.length > 0) && (
             <div className="user-bubble max-w-[min(760px,85%)] rounded-3xl px-4 py-2.5 text-[15px] leading-relaxed text-white/95 ring-1 ring-white/[0.05]">
+              {docs.length > 0 && (
+                <div className="mb-2 flex flex-wrap justify-end gap-2">
+                  {docs.map((attachment, index) => (
+                    <button
+                      key={index}
+                      type="button"
+                      onClick={() => setPreviewDoc(attachment)}
+                      className="flex max-w-56 items-center gap-2 rounded-xl border border-white/15 bg-black/25 px-3 py-2 text-left text-[11.5px] text-white/85 hover:border-white/30"
+                      title="Preview document"
+                    >
+                      <FileText size={14} className="shrink-0" />
+                      <span className="min-w-0">
+                        <span className="block truncate">{attachment.name}</span>
+                        <span className="block text-[10px] text-white/55">
+                          {(attachment.docType || 'doc').toUpperCase()} · {attachment.pageCount || 1} {(attachment.pageCount || 1) === 1 ? 'page' : 'pages'}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
               {files.length > 0 && (
                 <div className="mb-2 flex flex-wrap justify-end gap-2">
                   {files.map((attachment, index) => (
@@ -164,7 +357,7 @@ export default function Message({ message, streaming, onToggleStar, onFeedback, 
             <button
               type="button"
               onClick={() => setPreview(null)}
-              className="absolute right-4 top-4 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white/80 hover:bg-white/20 hover:text-white"
+              className="absolute right-3 top-3 z-10 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white/80 hover:bg-white/20 hover:text-white sm:right-4 sm:top-4"
               aria-label="Close preview"
             >
               <X size={18} />
@@ -172,9 +365,29 @@ export default function Message({ message, streaming, onToggleStar, onFeedback, 
             <img
               src={preview}
               alt="Preview"
-              className="max-h-full max-w-full object-contain"
+              className="mt-8 max-h-[calc(100dvh-6rem)] max-w-full rounded-lg object-contain"
               onClick={(event) => event.stopPropagation()}
             />
+          </div>,
+          document.body,
+        )}
+        {previewDoc && createPortal(
+          <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 p-4" onClick={() => setPreviewDoc(null)}>
+            <div className="doc-preview modal-in flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/10" onClick={(event) => event.stopPropagation()}>
+              <div className="flex items-center gap-3 border-b border-white/10 px-5 py-3">
+                <FileText size={16} className="shrink-0 text-indigo-200" />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-medium text-white/90">{previewDoc.name}</p>
+                  <p className="text-[11px] text-white/40">{previewDoc.pageCount || 1} {(previewDoc.pageCount || 1) === 1 ? 'page' : 'pages'} · {previewDoc.sizeLabel}</p>
+                </div>
+                <button type="button" onClick={() => setPreviewDoc(null)} className="grid h-7 w-7 place-items-center rounded-lg text-white/50 hover:bg-white/10 hover:text-white" aria-label="Close preview">
+                  <X size={15} />
+                </button>
+              </div>
+              <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap px-5 py-4 font-sans text-[12.5px] leading-relaxed text-white/70">
+                {(previewDoc.preview || previewDoc.text || '').slice(0, 5000)}
+              </pre>
+            </div>
           </div>,
           document.body,
         )}
@@ -188,20 +401,25 @@ export default function Message({ message, streaming, onToggleStar, onFeedback, 
         {message.content ? (
           <div className="prose-ai text-[15px] leading-[1.75] text-white/85">
             <MarkdownBoundary fallback={<p className="whitespace-pre-wrap">{message.content}</p>}>
-              <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[[rehypeKatex, { throwOnError: false }]]}>
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm, remarkMath]}
+                rehypePlugins={[[rehypeKatex, { throwOnError: false }]]}
+                components={MARKDOWN_COMPONENTS}
+              >
                 {message.content}
               </ReactMarkdown>
             </MarkdownBoundary>
             {streaming && <span className="stream-cursor ml-0.5 inline-block h-4 w-0.5 bg-white/70 align-middle" />}
           </div>
         ) : (
-          <span className="thinking-text inline-block py-1 text-[13px] tracking-wide text-white/50">
-            CortexAI is thinking...
-          </span>
+          <div className="thinking-state" role="status" aria-live="polite">
+            <span className="thinking-mark" aria-hidden="true"><i /><i /><i /></span>
+            <span className="thinking-label">CortexAI is thinking</span>
+          </div>
         )}
 
         {message.content && !streaming && (
-          <div className="relative mt-2 flex items-center gap-0.5">
+          <div className="message-actions relative mt-2 flex items-center gap-0.5">
             <button type="button" onClick={copy} className={ICON_BTN} title="Copy" aria-label="Copy">
               {copied ? <Check size={14} className="text-emerald-300" /> : <Copy size={14} />}
             </button>
@@ -242,7 +460,11 @@ export default function Message({ message, streaming, onToggleStar, onFeedback, 
               title={speaking ? 'Stop reading' : 'Read aloud'}
               aria-label="Read aloud"
             >
-              <Volume2 size={14} />
+              {speaking ? (
+                <span className="voice-wave flex h-3.5 items-end gap-[2px]" aria-hidden="true"><i /><i /><i /><i /></span>
+              ) : (
+                <Volume2 size={14} />
+              )}
             </button>
             <button
               ref={moreBtnRef}
@@ -288,6 +510,22 @@ export default function Message({ message, streaming, onToggleStar, onFeedback, 
                 </button>
               </div>
             )}
+          </div>
+        )}
+
+        {suggestions.length > 0 && isLast && !streaming && (
+          <div className="followups mt-3 flex flex-wrap gap-2">
+            {suggestions.map((item) => (
+              <button
+                key={item}
+                type="button"
+                onClick={() => onPrompt?.(item)}
+                className="followup-chip group inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1.5 text-left text-[12px] transition-colors"
+              >
+                <ArrowUpRight size={12} strokeWidth={2} className="shrink-0 opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+                <span className="truncate">{item}</span>
+              </button>
+            ))}
           </div>
         )}
       </div>

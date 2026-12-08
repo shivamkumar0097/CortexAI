@@ -1,5 +1,6 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
+import { registerSW } from 'virtual:pwa-register'
 import App from './App.jsx'
 import ErrorBoundary from './components/ErrorBoundary.jsx'
 import './index.css'
@@ -15,14 +16,7 @@ if (typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matc
 }
 
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.getRegistrations()
-      .then((registrations) => registrations.forEach((registration) => registration.unregister()))
-      .catch(() => {})
-    if (window.caches) {
-      caches.keys().then((keys) => keys.forEach((key) => caches.delete(key))).catch(() => {})
-    }
-  })
+  registerSW({ immediate: true })
 }
 
 createRoot(document.getElementById('root')).render(

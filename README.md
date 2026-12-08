@@ -43,7 +43,7 @@ No heavy framework, no database bill to start. One serverless function, one API 
 | **Organization** | Search chats, bookmark replies into Library, collect images, set local reminders |
 | **Identity** | Email/password + Google sign-in, cloud sync to Firestore when authenticated |
 | **Control** | Plugins panel toggles features live; settings for model and system prompt |
-| **Delivery** | Vercel serverless API, PWA manifest, offline-safe service worker cleanup |
+| **Delivery** | Vercel serverless API, PWA manifest, offline-ready service worker with auto-update |
 
 ---
 
@@ -118,6 +118,9 @@ Copy `.env.example` to `.env`. Only the first variable is required.
 | `GROQ_API_KEY` | **Yes** | Server-side Groq key. Never prefix with `VITE_`. |
 | `GROQ_MODEL` | No | Text model id. Default: `openai/gpt-oss-120b` |
 | `GROQ_VISION_MODEL` | No | Model used when an image is attached. Default: `qwen/qwen3.8-27b` |
+| `GROQ_TITLE_MODEL` | No | Optional lightweight model for chat titles and web-search intent detection. Falls back to `GROQ_MODEL` when unavailable. |
+| `TAVILY_API_KEY` | No | Enables live web search with cited sources (preferred). |
+| `BRAVE_API_KEY` | No | Fallback search provider when Tavily is not configured. |
 | `VITE_FIREBASE_API_KEY` | No | Firebase web API key |
 | `VITE_FIREBASE_AUTH_DOMAIN` | No | Firebase auth domain |
 | `VITE_FIREBASE_PROJECT_ID` | No | Firebase project id |
@@ -213,7 +216,7 @@ Local images are merged back into cloud conversations on restore, so an attachme
 │   │   └── toast.js            # Tiny event bus
 │   ├── index.css               # Theme and component styles
 │   └── main.jsx                # React root + service worker cleanup
-├── public/                     # PWA manifest, icons, self-uninstalling SW
+├── public/                     # PWA manifest, icons, robots.txt, sitemap.xml, verification file
 ├── index.html
 ├── vite.config.js              # React + Tailwind + local API middleware
 └── .env.example
@@ -246,17 +249,17 @@ Local images are merged back into cloud conversations on restore, so an attachme
 
 | Symptom | Fix |
 | --- | --- |
-| **Old UI or `ReferenceError` from a hashed `index-*.js` after deploy** | A stale service worker / cached bundle is still running. Use the **Clear cache & reload** button on the crash screen, or DevTools → Application → Storage → **Clear site data**, then hard reload. The app auto-unregisters service workers on load. |
+| **Old UI or `ReferenceError` from a hashed `index-*.js` after deploy** | A stale cached bundle may still be running; the service worker auto-updates on new deploys. If it persists, use the **Clear cache & reload** button on the crash screen, or DevTools → Application → Storage → **Clear site data**, then hard reload. |
 | **`Add GROQ_API_KEY to .env`** | Set the key in `.env` (local) or Vercel environment variables (production) and restart/redeploy. |
 | **Auth buttons show a setup hint** | The `VITE_FIREBASE_*` variables are missing or incomplete. |
 | **Reminders do not fire when the tab is closed** | Expected — reminders are local timers that work while the app is open. |
-| **Blank page on first load** | Hard reload once; cached assets from an older PWA version are the usual cause. |
+| **Blank page on first load** | Hard reload once; a stale cached bundle is the usual cause. Offline-first caching serves the last installed version until the worker updates. |
 
 ---
 
 ## Roadmap
 
-- [ ] Real web search with cited sources (Tavily / Brave, opt-in toggle)
+- [x] Real web search with cited sources (Tavily / Brave, opt-in toggle)
 - [ ] Export conversations to Markdown / PDF
 - [ ] Global command palette (`Ctrl+K`)
 - [ ] Chat folders and tags

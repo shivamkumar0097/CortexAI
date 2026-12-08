@@ -3,12 +3,21 @@ const SETTINGS_KEY = 'cortexai:settings'
 const SCHEDULE_KEY = 'cortexai:scheduled'
 const ACTIVE_KEY = 'cortexai:active'
 const VIEW_KEY = 'cortexai:view'
+const MEMORY_KEY = 'cortexai:memory'
+const IMAGE_KEY = 'cortexai:image-usage'
+const IMAGE_LIMIT = 7
+const IMAGE_WINDOW = 24 * 60 * 60 * 1000
+const SESSION_WINDOW = 2 * 60 * 60 * 1000
+const PROMPT_VERSION = 4
 
 const DEFAULT_SETTINGS = {
   model: 'openai/gpt-oss-120b',
-  features: { think: true, voice: true, files: true, suggestions: true },
+  theme: 'dark',
+  accent: 'indigo',
+  promptVersion: PROMPT_VERSION,
+  features: { think: true, voice: true, files: true, suggestions: true, webSearch: true, memory: true },
   systemPrompt:
-    'You are CortexAI, a helpful, friendly and concise AI assistant. Answer in simple Hinglish or English depending on the user. Use markdown, bullet lists and LaTeX math when useful. Never refuse a normal question. Answer only what the user actually asked. Do not volunteer extra details about yourself, your creator, links or social handles in unrelated answers, and never give a generic bot-like spiel. If the user directly asks who built, made or created you, answer simply "I was built by Shivam Kumar" and stop there. If they ask how to contact him or for his social handles, give shivamkumar0097 on GitHub and LinkedIn. If asked about Instagram, say he does not have one. Do not bring up Shivam Kumar unless the user asks about him.',
+    'Answer directly in the language and script the user wrote in — Roman English or Hinglish stays in Roman letters, Devanagari stays in Devanagari. Keep it short by default: 1-3 sentences for simple questions, no long paragraphs, no recaps or filler. Use clean Markdown only when it helps — short bullets, tables, fenced code with a language and inline code. Go detailed only when the user explicitly asks for depth.',
 }
 
 export const MODELS = [
@@ -39,6 +48,15 @@ export const loadSettings = () => {
     if (typeof stored.systemPrompt === 'string' && stored.systemPrompt.includes('say clearly and proudly')) {
       delete stored.systemPrompt
     }
+    if (stored.promptVersion !== PROMPT_VERSION) {
+      const untouched = typeof stored.systemPrompt !== 'string'
+        || !stored.systemPrompt.trim()
+        || stored.systemPrompt.includes('helpful, friendly and concise AI assistant')
+        || stored.systemPrompt.includes('say clearly and proudly')
+        || stored.systemPrompt.includes('Add examples where useful and skip filler intros or conclusions.')
+      if (untouched) stored.systemPrompt = DEFAULT_SETTINGS.systemPrompt
+      stored.promptVersion = PROMPT_VERSION
+    }
     return { ...DEFAULT_SETTINGS, ...stored }
   } catch {
     return DEFAULT_SETTINGS
@@ -66,34 +84,90 @@ export const saveScheduled = (value) => {
   } catch {}
 }
 
-export const loadActiveId = () => {
+const readSession = (key) => {
   try {
-    return localStorage.getItem(ACTIVE_KEY) || null
+    const raw = localStorage.getItem(key)
+    if (!raw) return null
+    let parsed
+    try { parsed = JSON.parse(raw) } catch { parsed = { value: raw, at: 0 } }
+    return {
+      value: typeof parsed === 'string' ? parsed : parsed?.value,
+      at: typeof parsed === 'string' ? 0 : Number(parsed?.at) || 0,
+    }
   } catch {
     return null
   }
 }
 
+export const loadActiveId = () => {
+  const session = readSession(ACTIVE_KEY)
+  if (!session?.value || Date.now() - session.at > SESSION_WINDOW) {
+    try { localStorage.removeItem(ACTIVE_KEY) } catch {}
+    return null
+  }
+  return session.value
+}
+
 export const saveActiveId = (value) => {
   try {
-    if (value) localStorage.setItem(ACTIVE_KEY, value)
+    if (value) localStorage.setItem(ACTIVE_KEY, JSON.stringify({ value, at: Date.now() }))
     else localStorage.removeItem(ACTIVE_KEY)
   } catch {}
 }
 
 export const loadView = () => {
-  try {
-    const value = localStorage.getItem(VIEW_KEY)
-    return ['chat', 'images', 'library', 'scheduled', 'plugins', 'explore'].includes(value) ? value : 'chat'
-  } catch {
+  const session = readSession(VIEW_KEY)
+  if (!session?.value || !['chat', 'images', 'library', 'scheduled', 'plugins', 'explore'].includes(session.value)
+    || Date.now() - session.at > SESSION_WINDOW) {
+    try { localStorage.removeItem(VIEW_KEY) } catch {}
     return 'chat'
   }
+  return session.value
 }
 
 export const saveView = (value) => {
   try {
-    localStorage.setItem(VIEW_KEY, value)
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ value, at: Date.now() }))
   } catch {}
+}
+
+export const loadMemory = () => {
+  try {
+    const value = JSON.parse(localStorage.getItem(MEMORY_KEY) || '[]')
+    return Array.isArray(value) ? value.filter((item) => item && typeof item.text === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+export const saveMemory = (value) => {
+  try {
+    localStorage.setItem(MEMORY_KEY, JSON.stringify(value.slice(-40)))
+  } catch {}
+}
+
+const loadImageUsage = () => {
+  try {
+    const value = JSON.parse(localStorage.getItem(IMAGE_KEY) || '[]')
+    return Array.isArray(value) ? value.filter((time) => Number.isFinite(time)) : []
+  } catch {
+    return []
+  }
+}
+
+export const imageAttachmentsLeft = () => {
+  const now = Date.now()
+  return Math.max(0, IMAGE_LIMIT - loadImageUsage().filter((time) => now - time < IMAGE_WINDOW).length)
+}
+
+export const recordImageAttachments = (count = 1) => {
+  const now = Date.now()
+  const recent = loadImageUsage().filter((time) => now - time < IMAGE_WINDOW)
+  if (count > IMAGE_LIMIT - recent.length) return false
+  try {
+    localStorage.setItem(IMAGE_KEY, JSON.stringify([...recent, ...Array(count).fill(now)]))
+  } catch {}
+  return true
 }
 
 export const uid = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`

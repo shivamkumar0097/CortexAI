@@ -5,11 +5,13 @@ import ChatView from './components/ChatView.jsx'
 import SettingsModal from './components/SettingsModal.jsx'
 import AuthModal from './components/AuthModal.jsx'
 import Toaster from './components/Toaster.jsx'
+import CommandPalette from './components/CommandPalette.jsx'
 import {
   ImagesPanel, LibraryPanel, ScheduledPanel, PluginsPanel, ExplorePanel,
 } from './components/Panels.jsx'
-import { loadConversations, saveConversations, loadSettings, saveSettings, loadActiveId, saveActiveId, loadView, saveView, uid } from './lib/storage.js'
+import { MODELS, loadConversations, saveConversations, loadMemory, saveMemory, loadSettings, saveSettings, loadActiveId, saveActiveId, loadView, saveView, uid } from './lib/storage.js'
 import { showToast } from './lib/toast.js'
+import { buildDocumentContext } from './lib/documentContext.js'
 import {
   isFirebaseConfigured, loadCloud, onAuthChange, saveCloud, signOutUser,
 } from './lib/firebase.js'
@@ -18,7 +20,10 @@ export default function App() {
   const [conversations, setConversations] = useState(loadConversations)
   const [activeId, setActiveId] = useState(loadActiveId)
   const [settings, setSettings] = useState(loadSettings)
+  const [memory, setMemory] = useState(loadMemory)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [think, setThink] = useState(false)
   const [authOpen, setAuthOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
@@ -31,16 +36,39 @@ export default function App() {
   const [online, setOnline] = useState(typeof navigator !== 'undefined' ? navigator.onLine : true)
   const [justOnline, setJustOnline] = useState(false)
   const abortRef = useRef(null)
+  const titleRequestedRef = useRef(new Set())
+  const memoryRequestedRef = useRef(new Set())
   const mainRef = useRef(null)
   const onlineTimerRef = useRef(null)
   const historyReadyRef = useRef(false)
   const navRef = useRef({ view, activeId, settingsOpen, authOpen, sidebarOpen })
   navRef.current = { view, activeId, settingsOpen, authOpen, sidebarOpen }
+  const conversationsRef = useRef(conversations)
+  conversationsRef.current = conversations
 
   useEffect(() => saveConversations(conversations), [conversations])
   useEffect(() => saveSettings(settings), [settings])
-  useEffect(() => { saveActiveId(activeId); saveView(view) }, [activeId, view])
+  useEffect(() => saveMemory(memory), [memory])
+  useEffect(() => { saveView(view) }, [view])
   useEffect(() => onAuthChange((next) => { setUser(next); setAuthLoading(false) }), [])
+  useEffect(() => {
+    const theme = settings.theme === 'light' ? 'light' : 'dark'
+    document.documentElement.dataset.theme = theme
+    document.documentElement.style.colorScheme = theme
+  }, [settings.theme])
+  useEffect(() => {
+    document.documentElement.dataset.accent = ['cyan', 'emerald', 'rose', 'amber', 'violet'].includes(settings.accent) ? settings.accent : 'indigo'
+  }, [settings.accent])
+  useEffect(() => {
+    const onKey = (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        setPaletteOpen((open) => !open)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   useEffect(() => {
     if (!historyReadyRef.current) {
@@ -95,12 +123,18 @@ export default function App() {
       }
       return false
     }
+    const keyboardOpen = () => {
+      const active = document.activeElement
+      if (active instanceof Element && active.closest('input, textarea, select, [contenteditable="true"]')) return true
+      const viewport = window.visualViewport
+      return Boolean(viewport && window.innerHeight - viewport.height > 120)
+    }
     let startX = null
     let startY = 0
     let startTime = 0
     let blocked = false
     const onStart = (event) => {
-      if (!isMobile() || event.touches.length !== 1) { startX = null; return }
+      if (!isMobile() || event.touches.length !== 1 || keyboardOpen()) { startX = null; return }
       const target = event.target
       if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) { startX = null; return }
       startX = event.touches[0].clientX
@@ -117,7 +151,7 @@ export default function App() {
       startX = null
       if (blocked || elapsed > 700) return
       if (Math.abs(dx) < 55 || Math.abs(dy) > Math.abs(dx) * 0.7) return
-      if (dx > 0 && !sidebarOpen) setSidebarOpen(true)
+      if (dx > 0 && !sidebarOpen && !keyboardOpen()) setSidebarOpen(true)
       else if (dx < 0 && sidebarOpen) setSidebarOpen(false)
     }
     const onCancel = () => { startX = null }
@@ -186,13 +220,126 @@ export default function App() {
   const active = conversations.find((item) => item.id === activeId) || null
   const messages = active?.messages || []
 
+  useEffect(() => { saveActiveId(activeId) }, [activeId, messages.length])
+
   const patchConversation = (id, updater) => {
     setConversations((prev) => prev.map((item) => (item.id === id ? updater(item) : item)))
   }
 
-  const renameChat = (id, title) => patchConversation(id, (item) => ({ ...item, title }))
+  const renameChat = (id, title) => patchConversation(id, (item) => ({ ...item, title, titleLocked: true, autoTitled: true }))
 
-  const streamReply = async (id, history, think = false) => {
+  const togglePin = (id) => patchConversation(id, (item) => ({ ...item, pinned: !item.pinned }))
+
+  const setChatFolder = (id, folder) => patchConversation(id, (item) => ({
+    ...item,
+    folder: folder ? String(folder).trim().slice(0, 40) : null,
+  }))
+
+  const exportChat = (format = 'md') => {
+    if (!active || !messages.length) {
+      showToast('Nothing to export in this chat', 'info')
+      return
+    }
+    const stamp = new Date().toISOString().slice(0, 10)
+    if (format === 'pdf') {
+      const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(active.title || 'Chat')}</title><style>body{font:14px/1.7 system-ui,sans-serif;max-width:760px;margin:40px auto;color:#111}h1{font-size:24px}h2{font-size:15px;margin-top:28px;color:#555}p{white-space:pre-wrap}pre{background:#f4f4f5;padding:12px;border-radius:8px;overflow:auto}hr{border:0;border-top:1px solid #ddd}@media print{body{margin:0}}</style></head><body><h1>${escapeHtml(active.title || 'Chat')}</h1>${messages.map((message) => `<h2>${message.role === 'user' ? 'You' : 'CortexAI'}</h2><p>${escapeHtml(message.content || '')}</p>`).join('<hr>')}</body></html>`
+      const printWindow = window.open('', '_blank')
+      if (!printWindow) {
+        showToast('Allow popups to export as PDF', 'error')
+        return
+      }
+      printWindow.document.write(html)
+      printWindow.document.close()
+      setTimeout(() => printWindow.print(), 350)
+      return
+    }
+    const lines = [`# ${active.title || 'Chat'}`, '']
+    for (const message of messages) {
+      lines.push(`## ${message.role === 'user' ? 'You' : 'CortexAI'}`, '', message.content || '', '')
+      const names = (message.attachments || []).map((item) => item.name).filter(Boolean)
+      if (names.length) lines.push(`Attachments: ${names.join(', ')}`, '')
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${String(active.title || 'chat').replace(/[^\w\s-]/g, '').trim().slice(0, 40) || 'chat'}-${stamp}.md`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    showToast('Chat exported as Markdown', 'success')
+  }
+
+  const buildUserContext = () => conversations
+    .filter((item) => item.messages?.length)
+    .slice(0, 8)
+    .map((item) => {
+      const first = item.messages.find((message) => message.role === 'user')
+      const snippet = String(first?.content || '').replace(/\s+/g, ' ').slice(0, 80)
+      return `${item.title || 'New chat'}${snippet ? `: ${snippet}` : ''}`
+    })
+    .join(' | ')
+    .slice(0, 1200)
+
+  const generateFollowups = async (id, messageId, history, reply) => {
+    try {
+      const recent = history.slice(-4).map((item) => ({
+        role: item.role,
+        content: String(typeof item.content === 'string' ? item.content : '').slice(0, 500),
+      })).filter((item) => item.content)
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'followups',
+          messages: [...recent, { role: 'assistant', content: reply.slice(0, 600) }],
+        }),
+      })
+      const data = await response.json()
+      const suggestions = Array.isArray(data.suggestions) ? data.suggestions.slice(0, 3) : []
+      if (suggestions.length) {
+        patchConversation(id, (item) => ({
+          ...item,
+          messages: item.messages.map((message) =>
+            message.id === messageId ? { ...message, followups: suggestions } : message,
+          ),
+        }))
+      }
+    } catch {}
+  }
+
+  const extractMemory = async (history) => {
+    if (settings?.features?.memory === false) return
+    const lastUser = [...history].reverse().find((item) => item.role === 'user')
+    const text = typeof lastUser?.content === 'string'
+      ? lastUser.content
+      : (Array.isArray(lastUser?.content) ? String(lastUser.content.find((part) => part?.type === 'text')?.text || '') : '')
+    if (!text || text.trim().length < 12) return
+    const signature = text.trim().slice(0, 120)
+    if (memoryRequestedRef.current.has(signature)) return
+    memoryRequestedRef.current.add(signature)
+    try {
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'memory', text: text.slice(0, 2000) }),
+      })
+      const data = await response.json()
+      const facts = Array.isArray(data.facts) ? data.facts : []
+      if (!facts.length) return
+      setMemory((prev) => {
+        const next = [...prev]
+        for (const fact of facts) {
+          const value = String(fact).trim().slice(0, 160)
+          if (value && !next.some((item) => item.text.toLowerCase() === value.toLowerCase())) {
+            next.push({ id: uid(), text: value, createdAt: Date.now() })
+          }
+        }
+        return next.slice(-40)
+      })
+    } catch {}
+  }
+
+  const streamReply = async (id, history, think = false, documents = []) => {
     const assistantId = uid()
     patchConversation(id, (item) => ({
       ...item,
@@ -205,7 +352,12 @@ export default function App() {
     let full = ''
     let shown = ''
     let finished = false
+    let aborted = false
+    let failed = false
+    let followupsStarted = false
     let timer = null
+    const question = [...history].reverse().find((item) => item.role === 'user')?.content
+    const documentContext = buildDocumentContext(documents, typeof question === 'string' ? question : '')
     const paint = (text) => patchConversation(id, (item) => ({
       ...item,
       messages: item.messages.map((message) =>
@@ -218,12 +370,19 @@ export default function App() {
         for (let i = shown.length; i < full.length; i += 1) {
           if (full[i] === ' ' || full[i] === '\n') { end = i + 1; break }
         }
-        end = Math.min(end, shown.length + 32)
         shown = full.slice(0, end)
         paint(shown)
       } else if (finished) {
         clearInterval(timer)
         setStreaming(false)
+        if (!aborted && !failed) {
+          extractMemory(history)
+          maybeGenerateTitle(id, history, full)
+          if (!followupsStarted) {
+            followupsStarted = true
+            generateFollowups(id, assistantId, history, full)
+          }
+        }
       }
     }
     timer = setInterval(reveal, 20)
@@ -236,6 +395,10 @@ export default function App() {
           messages: history,
           model: settings.model,
           systemPrompt: settings.systemPrompt,
+          context: buildUserContext(),
+          documentContext,
+          memory: memory.map((item) => item.text),
+          search: settings?.features?.webSearch !== false,
           think,
         }),
       })
@@ -249,9 +412,23 @@ export default function App() {
       }
       finished = true
     } catch (error) {
-      if (error?.name !== 'AbortError') {
-        showToast(error?.message || 'Request failed', 'error')
-        full = fullText(error)
+      if (error?.name === 'AbortError') {
+        aborted = true
+        clearInterval(timer)
+        if (full.trim()) {
+          paint(full)
+        } else {
+          patchConversation(id, (item) => ({
+            ...item,
+            messages: item.messages.filter((message) => message.id !== assistantId),
+          }))
+        }
+        setStreaming(false)
+      } else {
+        failed = true
+        const offline = !navigator.onLine || error instanceof TypeError
+        showToast(offline ? 'You’re offline — message not sent.' : (error?.message || 'Request failed'), 'error')
+        full = offline ? 'You’re offline. Reconnect and try again.' : fullText(error)
         shown = full
         paint(full)
       }
@@ -261,20 +438,34 @@ export default function App() {
     }
   }
 
-  const generateChatTitle = async (id, text) => {
+  const maybeGenerateTitle = async (id, history, reply) => {
+    if (titleRequestedRef.current.has(id)) return
+    const current = conversationsRef.current.find((item) => item.id === id)
+    if (!current || current.titleLocked || current.autoTitled || (current.title && current.title !== 'New Chat')) return
+    titleRequestedRef.current.add(id)
+    let title = ''
     try {
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'title', text }),
+        body: JSON.stringify({
+          mode: 'title',
+          messages: [...history.slice(-2), { role: 'assistant', content: String(reply || '').slice(0, 900) }],
+        }),
       })
       const data = await response.json()
-      const title = String(data.title || '').slice(0, 60)
-      if (!title) return
-      patchConversation(id, (item) => ({ ...item, title }))
-    } catch {
-      patchConversation(id, (item) => ({ ...item, title: text.slice(0, 40) }))
+      title = String(data.title || '').slice(0, 60)
+    } catch {}
+    if (!title) {
+      title = String(history.find((item) => item.role === 'user')?.content || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 40) || 'New Chat'
     }
+    setConversations((prev) => prev.map((item) => {
+      if (item.id !== id || item.titleLocked || item.autoTitled || (item.title && item.title !== 'New Chat')) return item
+      return { ...item, title, autoTitled: true }
+    }))
   }
 
   const toApiMessage = (message, images) => {
@@ -302,33 +493,43 @@ export default function App() {
   }
 
   const send = async (text, think = false, attachments = []) => {
+    if (!navigator.onLine) {
+      showToast('You’re offline — reconnect to send messages.', 'info')
+      return
+    }
     let id = activeId
     if (!id) {
       id = uid()
       setActiveId(id)
-      setConversations((prev) => [{ id, title: 'New chat', messages: [], createdAt: Date.now() }, ...prev])
-      if (text) generateChatTitle(id, text)
+      setConversations((prev) => [{ id, title: 'New Chat', messages: [], createdAt: Date.now() }, ...prev])
     }
     const userMessage = { id: uid(), role: 'user', content: text, createdAt: Date.now() }
     if (attachments.length) userMessage.attachments = attachments
     const history = buildApiHistory([...messages, userMessage])
+    const documents = [...messages, userMessage]
+      .flatMap((message) => (message.attachments || []).filter((attachment) => attachment.kind === 'document'))
     patchConversation(id, (item) => ({
       ...item,
-      title: item.messages.length === 0 ? (text.slice(0, 40) || 'Image') : item.title,
+      title: item.messages.length === 0 ? 'New Chat' : item.title,
       messages: [...item.messages, userMessage],
     }))
-    await streamReply(id, history, think)
+    await streamReply(id, history, think, documents)
   }
 
   const regenerate = async (messageId) => {
+    if (!navigator.onLine) {
+      showToast('You’re offline — reconnect to regenerate a reply.', 'info')
+      return
+    }
     const conversation = conversations.find((item) => item.id === activeId)
     if (!conversation) return
     const index = conversation.messages.findIndex((message) => message.id === messageId)
     if (index < 0) return
     const kept = conversation.messages.slice(0, index)
     const history = kept.map(({ role, content }) => ({ role, content }))
+    const documents = kept.flatMap((message) => (message.attachments || []).filter((attachment) => attachment.kind === 'document'))
     setConversations((prev) => prev.map((item) => (item.id === activeId ? { ...item, messages: kept } : item)))
-    await streamReply(activeId, history, false)
+    await streamReply(activeId, history, false, documents)
   }
 
   const stop = () => abortRef.current?.abort()
@@ -355,6 +556,12 @@ export default function App() {
       if (id === activeId) setActiveId(null)
       return next
     })
+  }
+
+  const clearAll = () => {
+    setConversations([])
+    setActiveId(null)
+    showToast('All chats cleared', 'info')
   }
 
   const openChat = (id) => {
@@ -414,16 +621,16 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-full w-full bg-[#08080a] text-white/90">
+    <div className="app-surface flex h-full w-full bg-[#08080a] text-white/90">
       {(!online || justOnline) && (
         <div
-          className={`pointer-events-none fixed left-1/2 top-2 z-[60] -translate-x-1/2 rounded-full px-3 py-1.5 text-[12px] shadow-lg ring-1 backdrop-blur ${
+          className={`status-banner pointer-events-none fixed left-1/2 top-2 z-[60] -translate-x-1/2 rounded-full px-3 py-1.5 text-[12px] shadow-lg ring-1 ${
             online
-              ? 'bg-emerald-500/15 text-emerald-200 ring-emerald-400/25'
-              : 'bg-amber-500/15 text-amber-200 ring-amber-400/25'
+              ? 'status-online text-emerald-200 ring-emerald-400/25'
+              : 'status-offline text-amber-200 ring-amber-400/25'
           }`}
         >
-          {online ? 'Back online — synced' : 'Offline — changes will sync later'}
+          {online ? 'Back online — synced' : 'Offline — you can browse chats, sending paused'}
         </div>
       )}
       <Sidebar
@@ -445,6 +652,11 @@ export default function App() {
         isFirebaseConfigured={isFirebaseConfigured}
         view={view}
         onNavigate={setView}
+        theme={settings.theme}
+        onToggleTheme={() => setSettings((prev) => ({ ...prev, theme: prev.theme === 'light' ? 'dark' : 'light' }))}
+        onTogglePin={togglePin}
+        onSetFolder={setChatFolder}
+        onOpenPalette={() => setPaletteOpen(true)}
       />
       <main ref={mainRef} className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <button
@@ -459,6 +671,7 @@ export default function App() {
           <ChatView
             messages={messages}
             streaming={streaming}
+            online={online}
             onSend={send}
             onStop={stop}
             settings={settings}
@@ -469,6 +682,14 @@ export default function App() {
             onRegenerate={regenerate}
             onDeleteMessage={deleteMessage}
             onModelChange={changeModel}
+            onPrompt={sendPrompt}
+            think={think}
+            onToggleThink={() => setThink((value) => !value)}
+            onNewChat={newChat}
+            onExport={() => exportChat('md')}
+            onClearChats={clearAll}
+            onToggleTheme={() => setSettings((prev) => ({ ...prev, theme: prev.theme === 'light' ? 'dark' : 'light' }))}
+            onOpenSettings={() => setSettingsOpen(true)}
           />
         )}
         {view === 'images' && <ImagesPanel {...panelProps} />}
@@ -484,11 +705,34 @@ export default function App() {
           onClose={() => setSettingsOpen(false)}
           onSave={(value) => { setSettings((prev) => ({ ...prev, ...value })); setSettingsOpen(false) }}
           onClear={() => { setConversations([]); setActiveId(null); setSettingsOpen(false) }}
+          onExport={exportChat}
         />
       )}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        conversations={conversations}
+        onOpenChat={openChat}
+        onNew={newChat}
+        onModelChange={changeModel}
+        models={MODELS}
+        onNavigate={setView}
+        onSettings={() => setSettingsOpen(true)}
+        theme={settings.theme}
+        onToggleTheme={() => setSettings((prev) => ({ ...prev, theme: prev.theme === 'light' ? 'dark' : 'light' }))}
+        onExport={exportChat}
+        think={think}
+        onToggleThink={() => setThink((value) => !value)}
+      />
       <Toaster />
     </div>
   )
 }
 
 const fullText = (error) => `Sorry, something went wrong.\n\n\`\`\`\n${error?.message || error}\n\`\`\``
+
+const escapeHtml = (value) => String(value || '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
